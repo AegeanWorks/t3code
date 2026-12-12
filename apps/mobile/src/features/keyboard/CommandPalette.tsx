@@ -481,7 +481,7 @@ export function CommandPalette(props: {
         canMoveThreads &&
         activeThread != null &&
         activeThread.archivedAt === null &&
-        threadCanStartHandoff(activeThread.handoff)
+        threadCanStartHandoff(activeThread.handoff, activeThread.linkOrigin)
       ) {
         actions.push({
           key: "continueElsewhere",

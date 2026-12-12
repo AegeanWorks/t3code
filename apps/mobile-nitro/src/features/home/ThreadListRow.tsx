@@ -1317,7 +1317,7 @@ function ThreadListRowView(props: ThreadRowData) {
       handoffPermitted &&
       offersLinkedEnvironments(config) &&
       thread.archivedAt === null &&
-      threadCanStartHandoff(thread.handoff);
+      threadCanStartHandoff(thread.handoff, thread.linkOrigin);
     const snoozeEntries = resolveSnoozeMenu(swipeActions, snoozeGateNow)?.entries ?? [];
     const menu = threadRowMenu({
       thread,

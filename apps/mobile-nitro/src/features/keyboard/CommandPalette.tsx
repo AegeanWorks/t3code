@@ -556,7 +556,7 @@ function CommandPaletteContent() {
         activeThread != null &&
         activeThread.archivedAt === null &&
         !isProviderNativeSubagentThread(activeThread.source) &&
-        threadCanStartHandoff(activeThread.handoff)
+        threadCanStartHandoff(activeThread.handoff, activeThread.linkOrigin)
       ) {
         actions.push({
           key: "continueElsewhere",

@@ -1418,13 +1418,23 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     <SidebarThreadHostPressureIcon environmentId={thread.environmentId} threadId={thread.id} />
   );
 
-  const environmentIcon = (
-    <EnvironmentMachineIcon
-      aria-hidden
-      kind={props.environmentMachine}
-      className="size-3.5 shrink-0 text-icon-muted"
-    />
-  );
+  const handoff = thread.handoff;
+  const environmentLabel =
+    handoff?.state === "departing"
+      ? gt`Moving to ${{ machine: handoff.label }}…`
+      : handoff?.state === "pending"
+        ? gt`Moving to ${{ machine: handoff.label }} when work finishes`
+        : props.environmentLabel;
+  const environmentIcon =
+    handoff?.state === "departing" || handoff?.state === "pending" ? (
+      <ArrowRightLeftIcon aria-hidden className="size-3.5 shrink-0 text-icon-muted" />
+    ) : (
+      <EnvironmentMachineIcon
+        aria-hidden
+        kind={props.environmentMachine}
+        className="size-3.5 shrink-0 text-icon-muted"
+      />
+    );
   // Components are created here rather than in itemNode, where the compiler cannot cache them:
   // a fresh element would re-render each one whenever the row does.
   const projectFavicon = props.project ? (
@@ -1440,17 +1450,17 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     />
   ) : null;
   const compactEnvironment =
-    props.environmentLabel === null ? null : (
+    environmentLabel === null ? null : (
       <SharedTooltipTrigger
         render={
           <span
             role="img"
-            aria-label={props.environmentLabel}
+            aria-label={environmentLabel}
             className="inline-flex shrink-0 items-center"
           />
         }
         side="top"
-        label={props.environmentLabel}
+        label={environmentLabel}
       >
         {environmentIcon}
       </SharedTooltipTrigger>
@@ -1578,7 +1588,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           </span>
         ) : null;
       case "environment":
-        if (props.environmentLabel === null) return null;
+        if (environmentLabel === null) return null;
         return token.form === "compact" ? (
           compactEnvironment
         ) : (
@@ -1589,7 +1599,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             )}
           >
             {environmentIcon}
-            <span className="min-w-0 truncate">{props.environmentLabel}</span>
+            <span className="min-w-0 truncate">{environmentLabel}</span>
           </span>
         );
       case "branch":

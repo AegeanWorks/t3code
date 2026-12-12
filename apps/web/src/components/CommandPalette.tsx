@@ -1809,7 +1809,7 @@ function OpenCommandPaletteDialog(props: {
   if (
     activeThread?.archivedAt === null &&
     canMoveActiveThread &&
-    threadCanStartHandoff(activeThread.handoff)
+    threadCanStartHandoff(activeThread.handoff, activeThread.linkOrigin)
   ) {
     const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
     actionItems.push({
