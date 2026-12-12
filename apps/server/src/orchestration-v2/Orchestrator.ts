@@ -3912,11 +3912,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // A turn that lost background work still needs its separate continuation.
       let source = latest.restartCancelledBackgroundWork?.length
         ? latest.restartContinuationOfRunId
-        : restartQueueSource(latest, held);
+        : (restartQueueSource(latest, held) ?? latest.usageLimitContinuationOfRunId);
       while (source !== undefined && !recovered.has(source)) {
         recovered.add(source);
         if (source === latest.id) break;
-        source = (yield* projectionStore.getRun(threadId, source))?.restartContinuationOfRunId;
+        const previous = yield* projectionStore.getRun(threadId, source);
+        source = previous?.restartContinuationOfRunId ?? previous?.usageLimitContinuationOfRunId;
       }
     }
     const candidates = held.filter(
