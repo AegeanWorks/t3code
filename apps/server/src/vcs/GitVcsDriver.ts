@@ -115,6 +115,8 @@ export interface GitStatusDetails {
 export interface GitLocalStatusOptions {
   readonly includeDivergence?: boolean;
   readonly includeBranchChanges?: boolean;
+  /** Automatic pull needs the dirty flag, but never displays per-file line counts. */
+  readonly includeNumstat?: boolean;
 }
 
 export interface GitRemoteStatusDetails {

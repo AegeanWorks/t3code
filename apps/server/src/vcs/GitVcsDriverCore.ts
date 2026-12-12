@@ -4264,6 +4264,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               }),
             );
           }),
+          (read) => (options?.includeNumstat === false ? Effect.succeed([]) : read),
           Effect.result,
         ),
         (statusCacheKey
