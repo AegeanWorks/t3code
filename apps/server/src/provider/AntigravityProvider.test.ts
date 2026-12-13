@@ -822,8 +822,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         yield* harness.provider.snapshot.refresh;
         yield* Deferred.await(failedReadApplied);
         expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toEqual(limits);
-        // Refreshes are serialized: this one waits out the failed read's republish, so only
-        // sign-out itself can clear the published limits below.
+        // Wait for the failed read's health check before observing sign-out.
         yield* harness.provider.snapshot.refresh;
         const cleared = yield* harness.nextPublish((snapshot) => !snapshot.usageLimits);
         yield* harness.provider.onSignedOut;
@@ -837,6 +836,54 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         expect(yield* Ref.get(identityReads)).toBe(beforeIdentity);
         expect(yield* Ref.get(reads)).toBe(beforeRefresh);
       }),
+  );
+
+  it.effect("sign-out clears published limits while a late check cannot cancel the new read", () =>
+    Effect.gen(function* () {
+      const limits = (usedPercent: number): ServerProviderUsageLimits => ({
+        checkedAt: "2026-10-09T12:00:00.000Z",
+        windows: [{ id: "weekly", kind: "weekly", label: "Weekly", usedPercent }],
+      });
+      const checking = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const reading = yield* Deferred.make<void>();
+      const result = yield* Deferred.make<ServerProviderUsageLimits>();
+      let email: string | undefined = "alice@example.com";
+      const harness = yield* makeHarness({
+        readAccountEmail: Effect.sync(() => email),
+        probeUsage: Effect.suspend(() =>
+          email
+            ? Effect.succeed(limits(30))
+            : Deferred.succeed(reading, undefined).pipe(Effect.andThen(Deferred.await(result))),
+        ),
+      });
+      const first = yield* harness.nextPublish((s) => !!s.usageLimits);
+      yield* harness.initialize;
+      expect((yield* first)?.usageLimits).toEqual(limits(30));
+      yield* Ref.set(
+        harness.probe,
+        Deferred.succeed(checking, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+          Effect.andThen(Effect.fail(EffectAcpErrors.AcpRequestError.internalError("old failure"))),
+        ),
+      );
+      const old = yield* harness.provider.snapshot.refresh.pipe(Effect.forkChild);
+      yield* Deferred.await(checking);
+      const cleared = yield* harness.nextPublish((s) => s.auth.status === "unauthenticated");
+      yield* harness.provider.onSignedOut;
+      expect((yield* cleared)?.usageLimits).toBeUndefined();
+
+      // A new account need not have an email. Its first read belongs to the new session.
+      email = undefined;
+      yield* harness.provider.onSessionStarted(started);
+      yield* Deferred.await(reading);
+      yield* Ref.set(harness.probe, Effect.succeed(initializeResult));
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(old);
+      const published = yield* harness.nextPublish((s) => !!s.usageLimits);
+      yield* Deferred.succeed(result, limits(60));
+      expect((yield* published)?.usageLimits).toEqual(limits(60));
+    }),
   );
 
   it.effect("rechecks a changed sign-in when the previous quota read finishes", () =>

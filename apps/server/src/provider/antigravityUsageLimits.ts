@@ -180,11 +180,26 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       reason: "unsupported",
       message: SIGN_IN_MESSAGE,
     });
-    if (!token || (yield* profileAccount) === null) {
+    const discard = fs.remove(usageTokenPath, { force: true }).pipe(Effect.as(signInRequired));
+    const account = token ? yield* profileAccount : null;
+    if (!account) {
       yield* fs.remove(usageTokenPath, { force: true });
       // An empty profile must not pick up the account signed in to the terminal or IDE.
       if (!keychain || !(yield* keychain)) return signInRequired;
     }
+    // A refreshed token is still valid for the same account. Without an address, even a
+    // replacement in the same profile could belong to someone else.
+    const stillCurrent =
+      keychain ??
+      Effect.gen(function* () {
+        const current = yield* tokenVersion;
+        if (!current) return false;
+        if (Equal.equals(token, current)) return true;
+        return (
+          account?.email !== undefined &&
+          (yield* profileAccount)?.email?.toLowerCase() === account.email.toLowerCase()
+        );
+      });
     const executable = yield* input.executable;
     if (
       executable.version !== null &&
@@ -210,7 +225,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     const resolved = yield* resolveSpawnCommand(executable.executablePath, ["usage", "--json"], {
       env,
     });
-    if (keychain && !(yield* keychain)) return signInRequired;
+    if (!(yield* stillCurrent)) return yield* discard;
     const child = yield* spawner.spawn(
       ChildProcess.make(resolved.command, resolved.args, {
         cwd: usageHome,
@@ -228,12 +243,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       ],
       { concurrency: "unbounded" },
     );
-    // The CLI reads a copy. The real profile can change or disappear while it runs, even
-    // when neither sign-in provides an address.
-    if (keychain ? !(yield* keychain) : !Equal.equals(token, yield* tokenVersion)) {
-      yield* fs.remove(usageTokenPath, { force: true });
-      return signInRequired;
-    }
+    if (!(yield* stillCurrent)) return yield* discard;
     if (Number(exitCode) === 0) return antigravityUsageOutputToLimits(stdout.text, checkedAt);
     if (/please sign in/i.test(stderr.text)) return signInRequired;
     // An unversioned custom or PATH executable has no known version until it rejects the subcommand.

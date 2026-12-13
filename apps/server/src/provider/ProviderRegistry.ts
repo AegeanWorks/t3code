@@ -45,6 +45,7 @@ import {
   orderProviderSnapshots,
   readProviderStatusCache,
   resolveProviderStatusCachePath,
+  savedAntigravityAuth,
   writeProviderStatusCache,
 } from "./providerStatusCache.ts";
 import type {
@@ -393,10 +394,7 @@ const carrySavedAntigravityAccount = (
   }
   const status =
     nextProvider.installed && nextProvider.status === "warning" ? "ready" : nextProvider.status;
-  // Only the current usage grant and profile can supply the address, even on a passive check.
-  const { email: _email, ...saved } = previousProvider.auth;
-  const email = nextProvider.auth.email;
-  return { auth: email ? { ...saved, email } : saved, status };
+  return { auth: savedAntigravityAuth(previousProvider.auth, nextProvider.auth.email), status };
 };
 
 /** One failed check after a ready one is often transient, so its retained catalog stays offered. */

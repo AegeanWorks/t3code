@@ -510,7 +510,10 @@ export const AntigravityDriver: ProviderDriver<
       missingPersonalToken &&
       verified &&
       !cachedStatus.auth.email &&
-      !processEnvironment.AGY_CLI_FORCE_FILE_TOKEN_STORAGE &&
+      !Object.entries(processEnvironment).some(
+        ([name, value]) =>
+          name.toUpperCase() === "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" && value && value !== "0",
+      ) &&
       !(yield* hasOtherInstance);
     const requireProfile = yield* Effect.cached(
       Effect.gen(function* () {
@@ -1248,6 +1251,13 @@ export const AntigravityDriver: ProviderDriver<
       usageAccess,
       clearUsage: usage.clear,
       readAccountEmail: usage.accountEmail,
+      ...(auth.authMethod === "oauth-personal"
+        ? {
+            missingPersonalLogin: Effect.gen(function* () {
+              return !(yield* useLegacyKeychain) && !(yield* hasProfileToken);
+            }),
+          }
+        : {}),
       initialAuthStatus: legacyKeychain
         ? "authenticated"
         : missingPersonalToken

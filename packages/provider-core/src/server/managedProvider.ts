@@ -111,7 +111,11 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     readonly settings: Settings;
     readonly snapshot: ServerProvider;
     readonly getSnapshot: Effect.Effect<ServerProvider>;
-    readonly publishSnapshot: (snapshot: ServerProvider) => Effect.Effect<void>;
+    /** Clear a previous account's limits with its identity, without waiting for a health check. */
+    readonly publishSnapshot: (
+      snapshot: ServerProvider,
+      options?: { readonly clearUsageLimits: boolean },
+    ) => Effect.Effect<void>;
     /**
      * Releases explicit `refresh` callers waiting for this enrichment pass without exiting the
      * fiber. Use when `enrichSnapshot` also keeps a long-lived stream open after initial work.
@@ -176,6 +180,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   const publishEnrichedSnapshot = Effect.fn("publishEnrichedSnapshot")(function* (
     generation: number,
     nextSnapshot: ServerProvider,
+    clearUsageLimits = false,
   ) {
     const snapshotToPublish = yield* Ref.modify(snapshotStateRef, (state) => {
       if (state.enrichmentGeneration !== generation) {
@@ -189,7 +194,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
               ...nextSnapshot,
               auth: { ...nextSnapshot.auth, label: state.usageAuthLabel ?? undefined },
             },
-        state.snapshot.usageLimits,
+        clearUsageLimits ? undefined : state.snapshot.usageLimits,
       );
       if (state.published && Equal.equals(state.snapshot, merged)) {
         return [null, state] as const;
@@ -245,7 +250,8 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
             settings,
             snapshot,
             getSnapshot: Ref.get(snapshotStateRef).pipe(Effect.map((state) => state.snapshot)),
-            publishSnapshot: (nextSnapshot) => publishEnrichedSnapshot(generation, nextSnapshot),
+            publishSnapshot: (nextSnapshot, options) =>
+              publishEnrichedSnapshot(generation, nextSnapshot, options?.clearUsageLimits),
             signalEnriched,
           }),
         ).pipe(

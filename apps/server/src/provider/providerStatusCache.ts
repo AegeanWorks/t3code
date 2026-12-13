@@ -60,6 +60,12 @@ export const isCachedProviderCorrelated = (input: {
   input.cachedProvider.instanceId === input.fallbackProvider.instanceId &&
   input.cachedProvider.driver === input.fallbackProvider.driver;
 
+/** Only the current profile and usage grant can supply the address. */
+export const savedAntigravityAuth = (
+  { email: _previous, ...auth }: ServerProvider["auth"],
+  email: string | undefined,
+) => (email ? { ...auth, email } : auth);
+
 export const hydrateCachedProvider = (input: {
   readonly cachedProvider: ServerProvider;
   readonly fallbackProvider: ServerProvider;
@@ -86,7 +92,7 @@ export const hydrateCachedProvider = (input: {
     status: input.cachedProvider.status,
     auth:
       input.fallbackProvider.driver === "antigravity"
-        ? { ...input.cachedProvider.auth, email: input.fallbackProvider.auth.email }
+        ? savedAntigravityAuth(input.cachedProvider.auth, input.fallbackProvider.auth.email)
         : input.cachedProvider.auth,
     checkedAt: input.cachedProvider.checkedAt,
     slashCommands: input.cachedProvider.slashCommands,
