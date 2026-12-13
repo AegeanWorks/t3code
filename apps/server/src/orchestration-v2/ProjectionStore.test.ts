@@ -13,6 +13,7 @@ import {
   MessageId,
   type ModelSelection,
   type OrchestrationV2DelegatedFrom,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2TurnItem,
   type OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2ThreadShellSnapshot,
@@ -3917,7 +3918,7 @@ it.effect("a fork's bounded snapshot pages into an inherited turn longer than a 
 
 it.layer(layerTest)("ProjectionStoreV2", (it) => {
   // regression: #25157 streamed payloads are not re-parsed to read their indexed timestamps
-  it.effect("indexes streamed payload timestamps without parsing the payload JSON", () =>
+  it.effect("updates streamed timestamps and provider turn IDs without parsing payload JSON", () =>
     Effect.gen(function* () {
       const store = yield* ProjectionStore.ProjectionStoreV2;
       const sql = yield* SqlClient.SqlClient;
@@ -3928,6 +3929,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const text = "x".repeat(128 * 1024);
       const messageId = MessageId.make("message:streamed-payload-parse");
       const itemId = TurnItemId.make("item:streamed-payload-parse");
+      const providerTurnId = ProviderTurnId.make("provider-turn:streamed-payload-parse");
 
       const parsedPayloads = yield* Effect.acquireUseRelease(
         Effect.sync(() => vi.spyOn(JSON, "parse")),
@@ -3953,7 +3955,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
                 updatedAt,
               },
             });
-            yield* store.apply({
+            const item = {
               id: EventId.make("event:streamed-payload-parse:item"),
               type: "turn-item.updated",
               threadId,
@@ -3979,6 +3981,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
                 completedAt: null,
                 updatedAt,
               },
+            } satisfies OrchestrationV2DomainEvent;
+            yield* store.apply(item);
+            yield* store.apply({
+              ...item,
+              id: EventId.make("event:streamed-payload-parse:provider-turn"),
+              payload: { ...item.payload, providerTurnId },
             });
             return parse.mock.calls
               .filter(([json]) => typeof json === "string" && json.includes(text))
@@ -3997,10 +4005,10 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       );
       assert.deepStrictEqual(
         yield* sql`
-          SELECT updated_at FROM orchestration_v2_projection_turn_items
+          SELECT updated_at, provider_turn_id FROM orchestration_v2_projection_turn_items
           WHERE turn_item_id = ${itemId}
         `,
-        [{ updated_at: DateTime.formatIso(updatedAt) }],
+        [{ updated_at: DateTime.formatIso(updatedAt), provider_turn_id: providerTurnId }],
       );
     }),
   );

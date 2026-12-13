@@ -1,6 +1,7 @@
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
 import {
   isIntermediateCheckpointBaseline,
+  isOrchestrationV2WorkActive,
   findProviderHandoffAtRewindBoundary,
   applyOrchestrationV2ThreadVisit,
   pendingGuestMessageCount,
@@ -3423,7 +3424,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               const payloadJson = yield* encodeMessagePayload(event.payload);
               const createdAt = yield* encodePayloadTimestamp(event.payload.createdAt);
               const updatedAt = yield* encodePayloadTimestamp(event.payload.updatedAt);
-              yield* sql`
+              const upsert = sql`
               INSERT INTO orchestration_v2_projection_messages (
                 message_id,
                 thread_id,
@@ -3449,7 +3450,27 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ${event.payload.streaming ? null : readableSearchText(event.payload.text)}
               )
               ON CONFLICT(message_id)
-              DO UPDATE SET
+            `;
+              // SQLite rewrites indexes for columns named in SET even when their values match.
+              // For both streaming writes, retry with the full SET list if WHERE skipped the row.
+              if (event.payload.streaming) {
+                const written = yield* sql`
+                  ${upsert} DO UPDATE SET
+                    updated_at = excluded.updated_at,
+                    payload_json = excluded.payload_json
+                  WHERE thread_id IS excluded.thread_id
+                    AND run_id IS excluded.run_id
+                    AND node_id IS excluded.node_id
+                    AND role IS excluded.role
+                    AND streaming IS excluded.streaming
+                    AND created_at IS excluded.created_at
+                    AND search_text IS excluded.search_text
+                  RETURNING 1 AS written
+                `;
+                if (written.length > 0) break;
+              }
+              yield* sql`
+              ${upsert} DO UPDATE SET
                 thread_id = excluded.thread_id,
                 run_id = excluded.run_id,
                 node_id = excluded.node_id,
@@ -3497,7 +3518,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             case "turn-item.updated": {
               const payloadJson = yield* encodeTurnItemPayload(event.payload);
               const updatedAt = yield* encodePayloadTimestamp(event.payload.updatedAt);
-              yield* sql`
+              const upsert = sql`
               INSERT INTO orchestration_v2_projection_turn_items (
                 turn_item_id,
                 thread_id,
@@ -3529,7 +3550,28 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ${event.payload.type === "dynamic_tool" && isInlineWorkOutput(payloadJson) ? 1 : 0}
               )
               ON CONFLICT(turn_item_id)
-              DO UPDATE SET
+            `;
+              if (isOrchestrationV2WorkActive(event.payload.status)) {
+                const written = yield* sql`
+                  ${upsert} DO UPDATE SET
+                    updated_at = excluded.updated_at,
+                    payload_json = excluded.payload_json
+                  WHERE thread_id IS excluded.thread_id
+                    AND run_id IS excluded.run_id
+                    AND node_id IS excluded.node_id
+                    AND provider_thread_id IS excluded.provider_thread_id
+                    AND provider_turn_id IS excluded.provider_turn_id
+                    AND parent_item_id IS excluded.parent_item_id
+                    AND ordinal IS excluded.ordinal
+                    AND type IS excluded.type
+                    AND status IS excluded.status
+                    AND inline_work_output IS excluded.inline_work_output
+                  RETURNING 1 AS written
+                `;
+                if (written.length > 0) break;
+              }
+              yield* sql`
+              ${upsert} DO UPDATE SET
                 thread_id = excluded.thread_id,
                 run_id = excluded.run_id,
                 node_id = excluded.node_id,
