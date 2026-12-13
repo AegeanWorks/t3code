@@ -1364,12 +1364,14 @@ const make = Effect.gen(function* () {
         })),
       };
       const progress = delegatedTaskProgress(records);
-      // A thread rolled back past all its work, with nothing left running, has no answer to wait for.
+      // A named follow-up may fail before provider acceptance. It can still have a retry,
+      // even though no started run remains in this selection.
       if (
         progress.resultRun === undefined &&
         records.runs.every((run) => isTerminalRunStatus(run.status))
       ) {
-        return latestRun(records);
+        const last = latestRun(records);
+        return last && (yield* pendingQuotaWork(records, last)) ? undefined : last;
       }
       if (progress.state !== "result_available" || progress.resultRun === undefined)
         return undefined;
@@ -1396,7 +1398,11 @@ const make = Effect.gen(function* () {
         return { ...current, resultRun: undefined };
       }
       // A named run removed before it started has no work; another run's reply is not its answer.
-      if (input.runId !== undefined && neverStarted(current.run)) {
+      if (
+        input.runId !== undefined &&
+        current.run.status !== "failed" &&
+        neverStarted(current.run)
+      ) {
         return { ...current, resultRun: current.run };
       }
       const resultRun = yield* delegatedWorkResult;
@@ -1420,14 +1426,16 @@ const make = Effect.gen(function* () {
             "run.updated",
             "thread.deleted",
             ...(input.untilOutput === true ? (["run.output-submitted"] as const) : []),
-            // What delegated work reads besides runs: tasks and their
-            // deliveries, and a provider thread's background tasks.
             ...(untilDelegatedWorkSettled
+              ? (["subagent.updated", "provider-thread.updated"] as const)
+              : []),
+            // A retry can become ineligible without a run update.
+            ...(untilDelegatedWorkSettled && input.runId !== undefined
               ? ([
-                  "subagent.updated",
-                  "provider-thread.updated",
                   "thread.metadata-updated",
                   "thread.provider-switched",
+                  "thread.archived",
+                  "thread.settled",
                 ] as const)
               : []),
           ] as const
