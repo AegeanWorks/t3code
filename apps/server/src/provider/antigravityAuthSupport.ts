@@ -164,6 +164,15 @@ function authSupportError(detail: string) {
 // The 1.5 CLI answers `authenticate` with this internal error when it has no sign-in and no display.
 const NATIVE_CLI_NO_BROWSER_PREFIX = "No browser is available here";
 
+export function isAntigravityKeychainLockedError(error: unknown): boolean {
+  return (
+    isAcpRequestError(error) &&
+    /keychain (?:is )?locked|errSecInteractionNotAllowed|user interaction is not allowed/i.test(
+      error.errorMessage,
+    )
+  );
+}
+
 export function isAntigravitySignInRequiredError(error: unknown): boolean {
   return (
     (isAcpRequestError(error) &&
@@ -213,10 +222,17 @@ function antigravityEnvironment(
   auth: AntigravityAuthConfig,
   useLegacyKeychain = false,
 ) {
+  const isolate = auth.authMethod === "oauth-personal" || profile.platform === "darwin";
   const environment: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(baseEnv)) {
     // Windows treats environment keys as case-insensitive. Remove aliases too.
-    if (!removedEnvironmentKeys.has(key.toUpperCase())) environment[key] = value;
+    const name = key.toUpperCase();
+    if (
+      !removedEnvironmentKeys.has(name) ||
+      (!isolate && name === "AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+    ) {
+      environment[key] = value;
+    }
   }
   // Put the GCP pair in settings.json because GOOGLE_API_KEY takes precedence in the environment.
   const credential =
@@ -237,9 +253,9 @@ function antigravityEnvironment(
     ...(auth.authMethod === "oauth-personal"
       ? { SSH_CONNECTION: baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0" }
       : {}),
-    // Even Enterprise and Agent Platform logout can delete the shared Google Keychain item
-    // on macOS with agy 1.5.30. Only a verified legacy personal session may use it.
-    ...(useLegacyKeychain ? {} : { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" }),
+    // On macOS even Enterprise and Agent Platform logout can delete the shared Google
+    // Keychain item. Elsewhere preserve the CLI's configured store for non-personal methods.
+    ...(isolate && !useLegacyKeychain ? { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" } : {}),
     GEMINI_HOME: profile.geminiHome,
     AGY_ACP_FORCE_FILE_STORAGE: "1",
     // agy's troubleshooting docs specify "true"; the interactive CLI keeps self-updating with "1".

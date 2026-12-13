@@ -108,10 +108,10 @@ describe("Antigravity process environment", () => {
       GOOGLE_API_KEY: "ambient-key",
       AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "0",
     };
-    const spawnFor = (auth: AntigravityAuthConfig) =>
+    const spawnFor = (auth: AntigravityAuthConfig, platform = profile.platform) =>
       buildAntigravityAcpSpawnInput({
         installation: { executablePath: "/usr/bin/agy" },
-        profile,
+        profile: { ...profile, platform },
         cwd: "/project",
         baseEnv,
         auth,
@@ -136,20 +136,22 @@ describe("Antigravity process environment", () => {
     expect(vertexKey.GOOGLE_API_KEY).toBe("vertex-secret");
     expect(vertexKey.GEMINI_API_KEY).toBeUndefined();
 
-    const business = spawnFor({
+    const enterprise = {
       authMethod: "oauth-business",
       apiKey: "ignored",
       gcpProject: "proj",
       gcpLocation: "us-central1",
-    });
+    } satisfies AntigravityAuthConfig;
+    const business = spawnFor(enterprise);
     expect(business.GEMINI_API_KEY).toBeUndefined();
     expect(business.GOOGLE_API_KEY).toBeUndefined();
 
-    // Even a non-personal logout can remove the Google account in the shared Mac Keychain.
-    for (const env of [geminiKey, vertexKey, business]) {
+    for (const env of [geminiKey, vertexKey, business, spawnFor(enterprise, "win32")]) {
       expect(env.SSH_CONNECTION).toBeUndefined();
-      expect(env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("1");
+      expect(env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("0");
     }
+    // Even a non-personal logout can remove the Google account in the shared Mac Keychain.
+    expect(spawnFor(enterprise, "darwin").AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("1");
     expect(
       spawnFor({ authMethod: "oauth-personal", apiKey: "", gcpProject: "", gcpLocation: "" })
         .SSH_CONNECTION,

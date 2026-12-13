@@ -107,15 +107,13 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   /** While usage reads probeFailed, the interval reruns only `checkUsageLimits`, not the full check. */
   readonly recoverUsageOnInterval?: boolean;
   readonly invalidateUsageCache?: Effect.Effect<void>;
+  /** The provider publishes identity and limits together from one authoritative snapshot. */
+  readonly enrichmentOwnsUsageLimits?: boolean;
   readonly enrichSnapshot?: (input: {
     readonly settings: Settings;
     readonly snapshot: ServerProvider;
     readonly getSnapshot: Effect.Effect<ServerProvider>;
-    /** Clear a previous account's limits with its identity, without waiting for a health check. */
-    readonly publishSnapshot: (
-      snapshot: ServerProvider,
-      options?: { readonly clearUsageLimits: boolean },
-    ) => Effect.Effect<void>;
+    readonly publishSnapshot: (snapshot: ServerProvider) => Effect.Effect<void>;
     /**
      * Releases explicit `refresh` callers waiting for this enrichment pass without exiting the
      * fiber. Use when `enrichSnapshot` also keeps a long-lived stream open after initial work.
@@ -180,22 +178,23 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   const publishEnrichedSnapshot = Effect.fn("publishEnrichedSnapshot")(function* (
     generation: number,
     nextSnapshot: ServerProvider,
-    clearUsageLimits = false,
   ) {
     const snapshotToPublish = yield* Ref.modify(snapshotStateRef, (state) => {
       if (state.enrichmentGeneration !== generation) {
         return [null, state] as const;
       }
       // Enrichment must not revert usage updates newer than its input snapshot.
-      const merged = withUsageLimits(
-        state.usageAuthLabel === undefined
-          ? nextSnapshot
-          : {
-              ...nextSnapshot,
-              auth: { ...nextSnapshot.auth, label: state.usageAuthLabel ?? undefined },
-            },
-        clearUsageLimits ? undefined : state.snapshot.usageLimits,
-      );
+      const merged = input.enrichmentOwnsUsageLimits
+        ? nextSnapshot
+        : withUsageLimits(
+            state.usageAuthLabel === undefined
+              ? nextSnapshot
+              : {
+                  ...nextSnapshot,
+                  auth: { ...nextSnapshot.auth, label: state.usageAuthLabel ?? undefined },
+                },
+            state.snapshot.usageLimits,
+          );
       if (state.published && Equal.equals(state.snapshot, merged)) {
         return [null, state] as const;
       }
@@ -250,8 +249,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
             settings,
             snapshot,
             getSnapshot: Ref.get(snapshotStateRef).pipe(Effect.map((state) => state.snapshot)),
-            publishSnapshot: (nextSnapshot, options) =>
-              publishEnrichedSnapshot(generation, nextSnapshot, options?.clearUsageLimits),
+            publishSnapshot: (nextSnapshot) => publishEnrichedSnapshot(generation, nextSnapshot),
             signalEnriched,
           }),
         ).pipe(
@@ -735,6 +733,11 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     Effect.updateContext(Context.omit(Tracer.ParentSpan)<never>),
     Effect.forkScoped,
   );
+
+  // A sign-in or usage update can arrive before the first health check starts.
+  if (input.enrichmentOwnsUsageLimits) {
+    yield* restartSnapshotEnrichment(initialSettings, initialSnapshot, 0);
+  }
 
   // Probes spawn provider CLIs; starting them during server startup slows the first client load.
   yield* (host.awaitServerReady ?? Effect.void).pipe(

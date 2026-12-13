@@ -64,6 +64,7 @@ import {
   antigravityAuthUsesBrowser,
   buildAntigravityAcpSpawnInput,
   isAntigravitySignInRequiredError,
+  isAntigravityKeychainLockedError,
   prepareAntigravityProfile,
   resolveAntigravityInstanceDirectories,
   type AntigravityAuthConfig,
@@ -865,10 +866,12 @@ export const AntigravityDriver: ProviderDriver<
         start: () =>
           startCompatible().pipe(
             Effect.tapError((cause): Effect.Effect<void> =>
-              runtimeInput.onAuthorizationUrl === undefined &&
-              isAntigravitySignInRequiredError(cause)
-                ? requireProfile.pipe(Effect.andThen(onAuthRequired))
-                : Effect.void,
+              useKeychain && isAntigravityKeychainLockedError(cause)
+                ? provider.onKeychainLocked
+                : runtimeInput.onAuthorizationUrl === undefined &&
+                    isAntigravitySignInRequiredError(cause)
+                  ? requireProfile.pipe(Effect.andThen(onAuthRequired))
+                  : Effect.void,
             ),
           ),
       };
@@ -1396,18 +1399,21 @@ export const AntigravityDriver: ProviderDriver<
           : new ProviderDriverError({
               driver: DRIVER,
               instanceId,
-              detail: isAntigravitySignInRequiredError(cause)
-                ? "Sign in to Antigravity in provider settings before refreshing models."
-                : cause._tag === "ProviderSetupError" &&
-                    (cause.operation === "configure" ||
-                      cause.operation === "resolve" ||
-                      cause.operation === "start")
-                  ? cause.detail
-                  : cause._tag === "AcpTransportError" &&
-                      isProviderSetupError(cause.cause) &&
-                      cause.cause.operation === "runtime"
-                    ? cause.cause.detail
-                    : refreshFailureDetail(cause),
+              detail:
+                hostPlatform === "darwin" && isAntigravityKeychainLockedError(cause)
+                  ? "Unlock your Mac Keychain and refresh Antigravity models again."
+                  : isAntigravitySignInRequiredError(cause)
+                    ? "Sign in to Antigravity in provider settings before refreshing models."
+                    : cause._tag === "ProviderSetupError" &&
+                        (cause.operation === "configure" ||
+                          cause.operation === "resolve" ||
+                          cause.operation === "start")
+                      ? cause.detail
+                      : cause._tag === "AcpTransportError" &&
+                          isProviderSetupError(cause.cause) &&
+                          cause.cause.operation === "runtime"
+                        ? cause.cause.detail
+                        : refreshFailureDetail(cause),
               cause,
             }),
       ),

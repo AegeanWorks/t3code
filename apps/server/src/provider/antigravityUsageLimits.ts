@@ -159,7 +159,9 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       const method = account?.auth_method;
       if (method) {
         const personal = method === "consumer" || method === "oauth-personal";
-        if (personal !== (input.authMethod === "oauth-personal")) return null;
+        const business =
+          method === "enterprise" || method === "oauth-business" || method === "business";
+        if (input.authMethod === "oauth-personal" ? !personal : !business) return null;
       }
       const email = account?.id_token_email?.trim();
       return { email: email && /^[^\s@]+@[^\s@]+$/.test(email) ? email : undefined };
