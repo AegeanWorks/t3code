@@ -23547,5 +23547,13 @@
   "f706aecb14cff5d5": ["Entrée : ", ["tokens"], ", ", ["cached"], " en cache"],
   "4dfea773d58f15a8": ["Entrée : ", ["tokens"]],
   "a9de1f058a7e1f55": ["Sortie : ", ["tokens"]],
-  "eaf3beb8101eccd9": "Aucune sélection"
+  "eaf3beb8101eccd9": "Aucune sélection",
+  "50423d47fe8e463f": "Cette copie ne peut pas installer les mises à jour. Lancez directement l’AppImage ou installez le paquet .deb sous Ubuntu ou Debian.",
+  "c38ec1ad5100c82e": "Mise à jour manuelle requise",
+  "bfd4ecb7c3b3287e": "Voir les téléchargements",
+  "f463760dbdf1e4fa": [
+    "Sur cette machine, mettez T3 Code à jour manuellement vers la version ",
+    ["version"],
+    "."
+  ]
 }
