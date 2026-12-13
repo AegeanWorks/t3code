@@ -516,6 +516,9 @@ export const AntigravityDriver: ProviderDriver<
           name.toUpperCase() === "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" && value && value !== "0",
       ) &&
       !(yield* hasOtherInstance);
+    // An external runtime can authenticate over ACP without ever writing a profile token.
+    // Only the disappearance of a previously observed login proves that it was lost.
+    let hadPersonalLogin = legacyKeychain || !missingPersonalToken;
     const requireProfile = yield* Effect.cached(
       Effect.gen(function* () {
         legacyKeychain = false;
@@ -851,7 +854,11 @@ export const AntigravityDriver: ProviderDriver<
           return yield* new AcpErrors.AcpTransportError({ detail: refused.detail, cause: refused });
         }
         yield* checkSession;
-        return yield* runtime.start().pipe(Effect.tap(() => checkSession));
+        const started = yield* runtime.start();
+        yield* checkSession;
+        // A successful external handshake must never qualify as a legacy login on restart.
+        if (!useKeychain && canMigrate) yield* requireProfile;
+        return started;
       });
       return {
         ...runtime,
@@ -1017,6 +1024,7 @@ export const AntigravityDriver: ProviderDriver<
               "Antigravity did not save the Google sign-in to this profile. Update Antigravity and sign in again.",
             );
           }
+          hadPersonalLogin = true;
         }),
       };
     });
@@ -1257,7 +1265,10 @@ export const AntigravityDriver: ProviderDriver<
       ...(auth.authMethod === "oauth-personal"
         ? {
             missingPersonalLogin: Effect.gen(function* () {
-              return !(yield* useLegacyKeychain) && !(yield* hasProfileToken);
+              if (yield* useLegacyKeychain) return false;
+              if (!(yield* hasProfileToken)) return hadPersonalLogin;
+              hadPersonalLogin = true;
+              return false;
             }),
           }
         : {}),
