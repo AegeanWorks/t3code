@@ -355,7 +355,8 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
   });
 
   // A Windows Node path cannot preflight the browser helper as a POSIX host.
-  const caTest = it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32");
+  const windowsHost = HostProcess.Platform.defaultValue() === "win32";
+  const caTest = it.effect.skipIf(windowsHost);
 
   caTest(
     "launches Linux agents with the first available CA bundle, preferring absolute Nix paths",
@@ -472,8 +473,8 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       }),
   );
 
-  it.effect.skipIf(!symlinksSupported)(
-    "links the user's global rule files and never replaces the profile's own",
+  it.effect.skipIf(!windowsHost && !symlinksSupported)(
+    "uses copies on Windows and links elsewhere without replacing the profile's own rules",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -491,15 +492,12 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         );
 
         yield* prepareAntigravityProfile({ profileDirectory, userHome });
-        expect(yield* fs.readLink(path.join(profileDirectory, "AGENTS.md"))).toBe(
-          path.join(userGemini, "AGENTS.md"),
-        );
-        expect(yield* fs.readLink(path.join(profileDirectory, "GEMINI.md"))).toBe(
-          path.join(userGemini, "GEMINI.md"),
-        );
-        expect(yield* fs.readLink(path.join(profileDirectory, "config", "skills.json"))).toBe(
-          path.join(userGemini, "config", "skills.json"),
-        );
+        const ruleDirectory = yield* fs.realPath(windowsHost ? profileDirectory : userGemini);
+        for (const rule of ["AGENTS.md", "GEMINI.md", path.join("config", "skills.json")]) {
+          expect(yield* fs.realPath(path.join(profileDirectory, rule))).toBe(
+            path.join(ruleDirectory, rule),
+          );
+        }
 
         yield* fs.remove(path.join(userGemini, "AGENTS.md"));
         yield* fs.remove(path.join(userGemini, "config", "skills.json"));
