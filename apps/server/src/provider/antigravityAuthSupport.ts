@@ -192,6 +192,17 @@ export const resolveAntigravityInstanceDirectories = Effect.fn(
   } satisfies AntigravityInstanceDirectories;
 });
 
+/** Detect a CLI write without reading a token or treating file metadata as an account ID. */
+export const antigravityTokenVersion = (fs: FileSystem.FileSystem, tokenPath: string) =>
+  fs.stat(tokenPath).pipe(
+    Effect.map((info) => ({
+      inode: info.ino.valueOrUndefined,
+      size: info.size,
+      modifiedAt: info.mtime.valueOrUndefined?.getTime(),
+    })),
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined),
+  );
+
 function quoteBrowserArgument(value: string): string {
   return `'${value.replaceAll("'", `'"'"'`)}'`;
 }

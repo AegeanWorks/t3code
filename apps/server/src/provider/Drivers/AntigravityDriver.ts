@@ -8,6 +8,7 @@ import {
   ProviderSetupError,
   RuntimeMode,
   type ServerProvider,
+  type ServerSettings,
   settingsSecretLiteral,
 } from "@t3tools/contracts";
 import {
@@ -59,6 +60,7 @@ import * as AntigravityUsage from "./AntigravityUsage.ts";
 import {
   antigravityAuthConfigIssue,
   antigravityAuthLabel,
+  antigravityTokenVersion,
   antigravityAuthUsesBrowser,
   buildAntigravityAcpSpawnInput,
   isAntigravitySignInRequiredError,
@@ -474,35 +476,59 @@ export const AntigravityDriver: ProviderDriver<
       cachedStatus.auth.type === auth.authMethod
         ? { version: cachedStatus.version, slashCommands: cachedStatus.slashCommands }
         : undefined;
-    const hasProfileToken = fileSystem
-      .exists(path.join(profileDirectory, "antigravity-acp", "antigravity-oauth-token"))
-      .pipe(Effect.orElseSucceed(() => true));
+    const tokenPath = path.join(profileDirectory, "antigravity-acp", "antigravity-oauth-token");
+    const tokenVersion = antigravityTokenVersion(fileSystem, tokenPath);
+    const hasProfileToken = tokenVersion.pipe(
+      Effect.map((token) => token !== undefined),
+      Effect.orElseSucceed(() => true),
+    );
     const missingPersonalToken = auth.authMethod === "oauth-personal" && !(yield* hasProfileToken);
-    const isOnlyInstance = host.settings.get.pipe(
-      Effect.map(
-        ({ providerInstances }) =>
-          !Object.entries(providerInstances).some(
-            ([id, entry]) => id !== instanceId && entry.driver === DRIVER,
-          ),
-      ),
-      Effect.orElseSucceed(() => false),
+    const hasSibling = ({ providerInstances }: ServerSettings) =>
+      Object.entries(providerInstances).some(
+        ([id, entry]) => id !== instanceId && entry.driver === DRIVER,
+      );
+    const hasOtherInstance = host.settings.get.pipe(
+      Effect.map(hasSibling),
+      Effect.orElseSucceed(() => true),
     );
     // The registry creates the default even when settings only list a secondary instance.
     // Only a lone, previously verified default may keep using the shared Mac Keychain entry.
-    let legacyKeychain =
+    const macDefault =
       hostPlatform === "darwin" &&
       instanceId === defaultInstanceIdForDriver(DRIVER) &&
+      auth.authMethod === "oauth-personal";
+    // A file-backed login can have no cached email (e.g. usage access denied). Remember the
+    // migration separately so a deleted token can never switch it back to the terminal login.
+    const profileOnlyPath = path.join(profileDirectory, "t3-profile-only");
+    const canMigrate =
+      macDefault &&
+      !(yield* fileSystem.exists(profileOnlyPath).pipe(Effect.orElseSucceed(() => true)));
+    const verified =
+      rememberedMetadata !== undefined && cachedStatus?.auth.status === "authenticated";
+    let legacyKeychain =
+      canMigrate &&
       missingPersonalToken &&
-      rememberedMetadata !== undefined &&
-      cachedStatus?.auth.status === "authenticated" &&
+      verified &&
       !cachedStatus.auth.email &&
       !processEnvironment.AGY_CLI_FORCE_FILE_TOKEN_STORAGE &&
-      (yield* isOnlyInstance);
-    const useLegacyKeychain = Effect.gen(function* () {
-      // Adding another instance does not rebuild this driver.
-      if (legacyKeychain && ((yield* hasProfileToken) || !(yield* isOnlyInstance))) {
+      !(yield* hasOtherInstance);
+    const requireProfile = yield* Effect.cached(
+      Effect.gen(function* () {
         legacyKeychain = false;
-      }
+        if (!canMigrate) return;
+        yield* writeFileStringAtomically({ filePath: profileOnlyPath, contents: "" }).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+          Effect.catch(() =>
+            Effect.logWarning("Could not save Antigravity profile storage preference."),
+          ),
+        );
+      }),
+    );
+    if (canMigrate && !legacyKeychain && (verified || !missingPersonalToken)) yield* requireProfile;
+    const useLegacyKeychain = Effect.gen(function* () {
+      if (legacyKeychain && ((yield* hasProfileToken) || (yield* hasOtherInstance)))
+        yield* requireProfile;
       return legacyKeychain;
     });
     for (const directory of [
@@ -638,12 +664,13 @@ export const AntigravityDriver: ProviderDriver<
     const prepareSpawn = Effect.fn("AntigravityDriver.prepareSpawn")(function* (
       cwd: string,
       baseEnv: NodeJS.ProcessEnv,
+      purpose: "session" | "auth",
       profileMcpLogFile?: string,
-      useKeychain = false,
     ): Effect.fn.Return<
       {
         readonly executable: AntigravityInstallation.AntigravityExecutable;
         readonly spawn: AcpSessionRuntime.AcpSpawnInput;
+        readonly useKeychain: boolean;
         readonly profileMcpNames: ReadonlyArray<string>;
       },
       AcpErrors.AcpError | ProviderSetupError,
@@ -703,9 +730,11 @@ export const AntigravityDriver: ProviderDriver<
                 Effect.as(profileMcpLogFile),
                 Effect.orElseSucceed(() => undefined),
               );
+      const useKeychain = purpose === "session" && (yield* useLegacyKeychain);
       return {
         executable,
         profileMcpNames,
+        useKeychain,
         spawn: buildAntigravityAcpSpawnInput({
           installation: executable,
           profile,
@@ -769,12 +798,10 @@ export const AntigravityDriver: ProviderDriver<
       | { readonly identity: ExternalExecutableIdentity; readonly version: string }
       | undefined;
 
-    const onAuthRequired = Effect.suspend(() => {
-      legacyKeychain = false;
-      return provider.onAuthRequired;
-    });
+    const onAuthRequired = Effect.suspend(() => provider.onAuthRequired);
     const makeRuntime = Effect.fn("AntigravityDriver.makeRuntime")(function* (
       input: AntigravityAdapterV2RuntimeInput,
+      purpose: "session" | "auth" = "session",
     ): Effect.fn.Return<
       AcpSessionRuntime.AcpSessionRuntime["Service"],
       AcpErrors.AcpError | ProviderSetupError,
@@ -783,13 +810,13 @@ export const AntigravityDriver: ProviderDriver<
       // `buildAntigravityAcpSpawnInput` sets `extendEnv: false`, so thread variables only reach the
       // agent's shell through `baseEnv`.
       const { processEnvironment: threadEnvironment, profileMcpLogFile, ...runtimeInput } = input;
-      const { executable, spawn, profileMcpNames } = yield* prepareSpawn(
+      const { executable, spawn, profileMcpNames, useKeychain } = yield* prepareSpawn(
         runtimeInput.cwd,
         threadEnvironment === undefined
           ? processEnvironment
           : { ...processEnvironment, ...threadEnvironment },
+        purpose,
         profileMcpLogFile,
-        yield* useLegacyKeychain,
       );
       const runtime = yield* makeAntigravityAcpRuntime({
         ...runtimeInput,
@@ -798,6 +825,10 @@ export const AntigravityDriver: ProviderDriver<
         spawn,
         profileMcpNames,
       }).pipe(Effect.provideService(SecureRandom.SecureRandom, random));
+      const checkSession = Effect.gen(function* () {
+        if (useKeychain && !(yield* useLegacyKeychain))
+          return yield* AcpErrors.AcpRequestError.authRequired();
+      });
       const startCompatible = Effect.fn("AntigravityDriver.startCompatible")(function* () {
         // A launcher can select a different runtime based on the thread's environment.
         const observeVersion = executable.version === null && threadEnvironment === undefined;
@@ -815,10 +846,13 @@ export const AntigravityDriver: ProviderDriver<
         if (refused) {
           return yield* new AcpErrors.AcpTransportError({ detail: refused.detail, cause: refused });
         }
-        return yield* runtime.start();
+        yield* checkSession;
+        return yield* runtime.start().pipe(Effect.tap(() => checkSession));
       });
       return {
         ...runtime,
+        prompt: (payload, options) =>
+          checkSession.pipe(Effect.andThen(runtime.prompt(payload, options))),
         setMode: (modeId: string) =>
           runtime.getModeState.pipe(
             Effect.flatMap((modeState) =>
@@ -830,7 +864,7 @@ export const AntigravityDriver: ProviderDriver<
             Effect.tapError((cause): Effect.Effect<void> =>
               runtimeInput.onAuthorizationUrl === undefined &&
               isAntigravitySignInRequiredError(cause)
-                ? onAuthRequired
+                ? requireProfile.pipe(Effect.andThen(onAuthRequired))
                 : Effect.void,
             ),
           ),
@@ -839,6 +873,7 @@ export const AntigravityDriver: ProviderDriver<
 
     const makeDisposableRuntime = Effect.fn("AntigravityDriver.makeDisposableRuntime")(function* (
       input: Pick<AntigravityAcpRuntimeInput, "onAuthorizationUrl">,
+      purpose: "session" | "auth" = "session",
     ) {
       const cwd = yield* fileSystem
         .makeTempDirectoryScoped({ prefix: "t3-antigravity-setup-" })
@@ -864,11 +899,14 @@ export const AntigravityDriver: ProviderDriver<
           Effect.provideService(Path.Path, path),
         ),
       );
-      const runtime = yield* makeRuntime({
-        cwd,
-        mcpServers: [],
-        ...(input.onAuthorizationUrl ? { onAuthorizationUrl: input.onAuthorizationUrl } : {}),
-      });
+      const runtime = yield* makeRuntime(
+        {
+          cwd,
+          mcpServers: [],
+          ...(input.onAuthorizationUrl ? { onAuthorizationUrl: input.onAuthorizationUrl } : {}),
+        },
+        purpose,
+      );
       return {
         ...runtime,
         start: () =>
@@ -901,7 +939,7 @@ export const AntigravityDriver: ProviderDriver<
               }),
           ),
         );
-      const { spawn } = yield* prepareSpawn(cwd, processEnvironment);
+      const { spawn } = yield* prepareSpawn(cwd, processEnvironment, "auth");
       const failed = (detail: string, cause?: unknown) =>
         new ProviderSetupError({ instanceId, operation: "start", detail, cause });
       // Without a display it prints the link only, instead of opening a browser on this machine.
@@ -909,6 +947,10 @@ export const AntigravityDriver: ProviderDriver<
       const resolvedLogin = yield* resolveSpawnCommand(spawn.command, [...spawn.args, "--login"], {
         env,
       }).pipe(Effect.provideService(HostProcess.Platform, hostPlatform));
+      const readTokenVersion = tokenVersion.pipe(
+        Effect.mapError((cause) => failed("Could not check the saved Antigravity sign-in.", cause)),
+      );
+      const previousToken = yield* readTokenVersion;
       const child = yield* spawner
         .spawn(
           ChildProcess.make(resolvedLogin.command, resolvedLogin.args, {
@@ -951,9 +993,22 @@ export const AntigravityDriver: ProviderDriver<
           const exitCode = yield* child.exitCode.pipe(
             Effect.mapError((cause) => failed("Antigravity sign-in stopped unexpectedly.", cause)),
           );
+          // A failed login can still replace the token. Never publish the previous account's
+          // limits while verifying a replacement.
+          const currentToken = yield* readTokenVersion;
+          const changed = !Equal.equals(previousToken, currentToken);
+          if (changed) {
+            yield* onAuthRequired;
+            yield* requireProfile;
+          }
           if (Number(exitCode) !== 0) {
             return yield* failed(
               "Antigravity could not finish Google sign-in. Start sign-in again.",
+            );
+          }
+          if (!currentToken || !changed) {
+            return yield* failed(
+              "Antigravity did not save the Google sign-in to this profile. Update Antigravity and sign in again.",
             );
           }
         }),
@@ -997,17 +1052,31 @@ export const AntigravityDriver: ProviderDriver<
 
     const authFlow: AntigravityAuth = yield* makeAntigravityAuth({
       instanceId,
-      makeRuntime: (input) => {
-        // Never send logout to the shared Keychain. Code login already targets the profile.
-        legacyKeychain = false;
-        return makeDisposableRuntime(input);
-      },
+      // Sign-in and logout target only the profile. A failed command leaves a legacy login usable.
+      makeRuntime: (input) => makeDisposableRuntime(input, "auth"),
       // A new sign-in may be another account; drop any in-flight quota read first.
       onAuthenticated: (started, runtime) =>
         Effect.suspend(() => provider.onSignedIn).pipe(
           Effect.andThen(publishCatalog(started, runtime)),
         ),
-      onSignedOut: Effect.suspend(() => provider.onSignedOut),
+      onLogout: Effect.fn("AntigravityDriver.onLogout")(function* (succeeded: boolean) {
+        const personal = auth.authMethod === "oauth-personal";
+        if (!succeeded) {
+          // A failed command can still remove a profile token. It never touches the Keychain.
+          if (personal && !legacyKeychain && !(yield* hasProfileToken)) yield* provider.onSignedOut;
+          return;
+        }
+        if (personal && (yield* hasProfileToken)) {
+          return yield* new ProviderSetupError({
+            instanceId,
+            operation: "logout",
+            detail:
+              "Antigravity kept the saved Google sign-in. Update Antigravity and sign out again.",
+          });
+        }
+        yield* requireProfile;
+        yield* provider.onSignedOut;
+      }),
       usesBrowser: antigravityAuthUsesBrowser(auth.authMethod),
       codeLogin,
     });
@@ -1212,6 +1281,22 @@ export const AntigravityDriver: ProviderDriver<
           }),
       ),
     );
+    // The registry keeps the default driver alive when a sibling is added. Stop a pending
+    // Keychain read and clear its published windows, even if the sibling is soon removed.
+    if (legacyKeychain) {
+      yield* host.settings.changes.pipe(
+        Stream.filter(hasSibling),
+        Stream.take(1),
+        Stream.runForEach(() =>
+          Effect.gen(function* () {
+            legacyKeychain = false;
+            if (!(yield* hasProfileToken)) yield* provider.onAuthRequired;
+            yield* requireProfile;
+          }),
+        ),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+    }
     // The alias requests the model the picker shows as the default. The manifest default covers a
     // snapshot that has no default yet.
     const defaultModel = Effect.all([provider.snapshot.getSnapshot, currentCatalog]).pipe(
@@ -1291,13 +1376,9 @@ export const AntigravityDriver: ProviderDriver<
             }),
           ),
       }),
+      // The health check reports setup failures too, so re-run it to put this one on the card.
       Effect.tapError((cause) =>
-        isAntigravitySignInRequiredError(cause)
-          ? onAuthRequired
-          : // The health check reports setup failures too, so re-run it to put this one on the card.
-            cause._tag === "ProviderSetupError"
-            ? provider.snapshot.refresh
-            : Effect.void,
+        cause._tag === "ProviderSetupError" ? provider.snapshot.refresh : Effect.void,
       ),
       Effect.mapError((cause) =>
         cause._tag === "ProviderDriverError"

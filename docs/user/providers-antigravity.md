@@ -49,7 +49,9 @@ API keys are stored outside `settings.json`, and ambient `GEMINI_API_KEY` / Goog
 
 Add a separate Antigravity instance in **Settings → Providers** for each Google account. Use separate instances for personal and Enterprise sign-ins, even if they use the same email address. Each instance has one saved sign-in. The instances share the runtime.
 
-On a Mac, an older installation may still use one Keychain sign-in. If you have multiple instances, sign in to each one again after updating. If you have just one, you can keep using the old sign-in. To isolate it from your terminal and let **Usage → Limits** match the account across environments, sign out in T3 Code and sign back in. This leaves the Keychain sign-in in place.
+On a Mac, an older installation can keep its verified Keychain sign-in if you use only the default instance. To separate it from your terminal and combine its limits across environments, sign out in T3 Code and sign back in. Your terminal stays signed in.
+
+Adding another instance ends Keychain access in T3 Code, even if you remove that instance later. Sign in again to any instance that used the Keychain. If you want to remove a saved login, sign out before removing the instance. Reusing the same instance ID can restore its saved login.
 
 | Action                              | Effect                                                                  |
 | ----------------------------------- | ----------------------------------------------------------------------- |

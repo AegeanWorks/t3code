@@ -1412,22 +1412,31 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           },
         });
         const cached = yield* disabled.instance.snapshot.getSnapshot;
-        const h = yield* makeHarness({ statusCache: cached });
-        const tokenPath = h.path.join(
-          h.profileDirectory,
-          "antigravity-acp",
-          "antigravity-oauth-token",
-        );
-        yield* h.refresh();
-        yield* h.fs.writeFileString(tokenPath, "{}");
-        yield* h.refresh();
-        yield* h.fs.remove(tokenPath);
-        yield* h.refresh();
-        expect(
-          h.launches
-            .filter((launch) => launch.agent)
-            .map((launch) => launch.environment.AGY_CLI_FORCE_FILE_TOKEN_STORAGE),
-        ).toEqual([undefined, "1", "1"]);
+        // An independent installation moves to file storage, even if the cached status has
+        // no email and the file later disappears.
+        yield* Effect.gen(function* () {
+          const h = yield* makeHarness({ statusCache: cached });
+          const tokenPath = h.path.join(
+            h.profileDirectory,
+            "antigravity-acp",
+            "antigravity-oauth-token",
+          );
+          yield* h.refresh();
+          yield* h.fs.writeFileString(tokenPath, "{}");
+          yield* h.refresh();
+          yield* h.fs.remove(tokenPath);
+          yield* h.refresh();
+          expect(
+            h.launches
+              .filter((launch) => launch.agent)
+              .map((launch) => launch.environment.AGY_CLI_FORCE_FILE_TOKEN_STORAGE),
+          ).toEqual([undefined, "1", "1"]);
+
+          const restarted = yield* makeHarness({ statusCache: cached });
+          expect((yield* restarted.instance.snapshot.getSnapshot).auth.status).toBe(
+            "unauthenticated",
+          );
+        }).pipe(Effect.provide(Layer.fresh(layerTest)));
 
         // Adding a second instance keeps the untouched default running, even though raw
         // settings list only the second instance.
@@ -1435,17 +1444,20 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         expect((yield* running.instance.snapshot.getSnapshot).auth.status).toBe("authenticated");
         const secondary = ProviderInstanceId.make("antigravity-2");
         const settings = yield* ServerSettings.ServerSettingsService;
-        yield* settings.updateProviderInstance({
-          operation: "upsert",
-          instanceId: secondary,
-          instance: { driver },
-        });
+        running.controls.beforeAcquire = settings
+          .updateProviderInstance({
+            operation: "upsert",
+            instanceId: secondary,
+            instance: { driver },
+          })
+          .pipe(Effect.asVoid, Effect.orDie);
+        yield* running.refresh();
         const other = yield* makeHarness({
           statusCache: { ...cached, enabled: true, instanceId: secondary },
         });
         expect((yield* other.instance.snapshot.getSnapshot).auth.status).toBe("unauthenticated");
+        yield* other.refresh();
         for (const profile of [running, other]) {
-          yield* profile.refresh();
           const agent = profile.launches.find((launch) => launch.agent);
           expect(agent?.environment.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("1");
         }

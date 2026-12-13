@@ -10,6 +10,7 @@ import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { sortUsageWindows } from "@t3tools/shared/usageLimits";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -25,6 +26,7 @@ import {
 } from "@t3tools/provider-core/server/usageLimits";
 
 import {
+  antigravityTokenVersion,
   antigravityUsageEnvironment,
   resolveAntigravityCaBundle,
 } from "./antigravityAuthSupport.ts";
@@ -141,6 +143,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     input.environment,
   );
   const tokenPath = path.join(input.profileDirectory, "antigravity-acp", "antigravity-oauth-token");
+  const tokenVersion = antigravityTokenVersion(fs, tokenPath);
   const usageHome = path.join(input.profileDirectory, "usage-home");
   const usageTokenPath = path.join(
     usageHome,
@@ -169,22 +172,18 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     if (input.authMethod !== "oauth-personal" && input.authMethod !== "oauth-business") {
       return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
     }
-    const hasToken = yield* fs.exists(tokenPath);
-    const useKeychain =
-      !hasToken &&
-      input.authMethod === "oauth-personal" &&
-      input.useLegacyKeychain &&
-      (yield* input.useLegacyKeychain);
-    if (!hasToken || (yield* profileAccount) === null) {
+    const token = yield* tokenVersion;
+    const keychain =
+      !token && input.authMethod === "oauth-personal" ? input.useLegacyKeychain : undefined;
+    const signInRequired = makeUnavailableUsageLimits({
+      checkedAt,
+      reason: "unsupported",
+      message: SIGN_IN_MESSAGE,
+    });
+    if (!token || (yield* profileAccount) === null) {
       yield* fs.remove(usageTokenPath, { force: true });
       // An empty profile must not pick up the account signed in to the terminal or IDE.
-      if (!useKeychain) {
-        return makeUnavailableUsageLimits({
-          checkedAt,
-          reason: "unsupported",
-          message: SIGN_IN_MESSAGE,
-        });
-      }
+      if (!keychain || !(yield* keychain)) return signInRequired;
     }
     const executable = yield* input.executable;
     if (
@@ -198,19 +197,20 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       });
     }
     yield* fs.makeDirectory(path.dirname(usageTokenPath), { recursive: true, mode: 0o700 });
-    if (hasToken) {
+    if (token) {
       // Copy each time so the read follows the instance's current sign-in, not an older account.
       yield* fs.copyFile(tokenPath, usageTokenPath);
       yield* fs.chmod(usageTokenPath, 0o600);
     }
     const env = antigravityUsageEnvironment(
       input.environment,
-      hasToken ? usageHome : undefined,
+      token ? usageHome : undefined,
       caBundlePath,
     );
     const resolved = yield* resolveSpawnCommand(executable.executablePath, ["usage", "--json"], {
       env,
     });
+    if (keychain && !(yield* keychain)) return signInRequired;
     const child = yield* spawner.spawn(
       ChildProcess.make(resolved.command, resolved.args, {
         cwd: usageHome,
@@ -228,14 +228,14 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       ],
       { concurrency: "unbounded" },
     );
-    if (Number(exitCode) === 0) return antigravityUsageOutputToLimits(stdout.text, checkedAt);
-    if (/please sign in/i.test(stderr.text)) {
-      return makeUnavailableUsageLimits({
-        checkedAt,
-        reason: "unsupported",
-        message: SIGN_IN_MESSAGE,
-      });
+    // The CLI reads a copy. The real profile can change or disappear while it runs, even
+    // when neither sign-in provides an address.
+    if (keychain ? !(yield* keychain) : !Equal.equals(token, yield* tokenVersion)) {
+      yield* fs.remove(usageTokenPath, { force: true });
+      return signInRequired;
     }
+    if (Number(exitCode) === 0) return antigravityUsageOutputToLimits(stdout.text, checkedAt);
+    if (/please sign in/i.test(stderr.text)) return signInRequired;
     // An unversioned custom or PATH executable has no known version until it rejects the subcommand.
     if (/unexpected argument "usage"/.test(stderr.text)) {
       return makeUnavailableUsageLimits({
