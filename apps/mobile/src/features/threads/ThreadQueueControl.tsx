@@ -15,7 +15,6 @@ import { queuedRunMoves } from "@t3tools/client-runtime/state/thread-workflows";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import {
   AuthOrchestrationOperateScope,
-  DEFAULT_PROVIDER_INTERACTION_MODE,
   type ChatAttachment,
   type EnvironmentId,
   type RunId,
@@ -295,7 +294,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
                 resumableRunId: limit?.runId ?? null,
                 queueHeld: true,
                 runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
-                interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+                interactionMode: draft.interactionMode ?? thread.interactionMode,
                 modelSelection: draft.modelSelection ?? thread.modelSelection,
               });
               busyRef.current = false;
